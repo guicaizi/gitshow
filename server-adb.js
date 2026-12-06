@@ -1254,7 +1254,8 @@ function createAdb(opts) {
         if (i < 0 || (i > 0 && !/\s/.test(line[i - 1]))) continue;
         let v = line.slice(i + k.length + 1).trim();
         if (k !== 'flags' && k !== 'pkgFlags') {
-          const j = v.search(/\s{2,}|}/);
+          // 时间字段里本来就有一个空格（日期 + 时刻），其余字段遇到空格就截断
+          const j = /Time$/.test(k) ? v.search(/\s{2,}|}/) : v.search(/\s/);
           if (j > 0) v = v.slice(0, j).trim();
         }
         if (v) info[k] = v.slice(0, 300);
@@ -1432,4 +1433,98 @@ function createAdb(opts) {
         if (ctx.req.method !== 'POST') throw new Error('该接口只接受 POST');
         const list = (Array.isArray(body.pairs) ? body.pairs : [])
           .slice(0, 300)
-          .map((p) => ({ local: safeLoc
+          .map((p) => ({ local: safeLocal(p.local), remote: safeRemote(p.remote) }));
+        const serial = body.serial ? safeSerial(body.serial) : '';
+        return { ok: true, pairs: await enrichPairs(serial, list) };
+      }
+      // prize add by yanliang for 组合包：把勾选的配对存成带名字的组合, 20261029-end
+
+      case 'adb-local-ls':
+        return localList(q.get('dir'));
+      case 'adb-local-tree':
+        return scanTree(q.get('dir'));
+
+      case 'adb-remote-ls':
+        return remoteList(safeSerial(q.get('serial')), q.get('dir') || DEFAULT_TARGET);
+
+      case 'adb-auto-pair': {
+        const serial = safeSerial(body.serial);
+        const localDir = safeLocal(body.localDir);
+        const remoteDir = safeRemote(body.remoteDir || DEFAULT_TARGET);
+        const tree = scanTree(localDir);
+        const remoteFiles = await remoteFind(serial, remoteDir);
+        const remoteByRel = new Map(remoteFiles.map((f) => [f.rel, f.path]));
+        const pairs = [];
+        const missing = [];
+        for (const f of tree.files) {
+          const hit = remoteByRel.get(f.rel);
+          if (hit) pairs.push({ local: f.abs, remote: hit, name: f.rel, size: f.size, sizeText: f.sizeText });
+          else missing.push(f.rel);
+        }
+        return {
+          ok: true,
+          localDir,
+          remoteDir,
+          pairs,
+          stats: {
+            localTotal: tree.files.length,
+            remoteTotal: remoteFiles.length,
+            matched: pairs.length,
+            missingInDevice: missing.slice(0, 20),
+            missingCount: missing.length,
+          },
+        };
+      }
+
+      case 'adb-replace':
+        if (ctx.req.method !== 'POST') throw new Error('该接口只接受 POST');
+        return startReplace(body);
+
+      case 'adb-job':
+        return jobState(q.get('id'), q.get('from'));
+
+      case 'adb-history':
+        return history();
+
+      // prize add by yanliang for 手动提权：adb root + adb remount 后再给状态, 20261030-start
+      case 'adb-root':
+        if (ctx.req.method !== 'POST') throw new Error('该接口只接受 POST');
+        return elevate((body.serial || q.get('serial') || '').trim());
+      // prize add by yanliang for 手动提权：adb root + adb remount 后再给状态, 20261030-end
+
+      // prize add by yanliang for 设备截图页：抓屏 + 布局树, 20261029-start
+      case 'adb-shot':
+        return captureShot((body.serial || q.get('serial') || '').trim());
+
+      case 'adb-layout':
+        return dumpLayout((body.serial || q.get('serial') || '').trim());
+
+      // prize add by yanliang for 抓全部窗口：一次拿到所有窗口及归属, 20261205-start
+      case 'adb-all-windows':
+        if (ctx.req.method !== 'POST') throw new Error('该接口只接受 POST');
+        return dumpAllWindows((body.serial || q.get('serial') || '').trim());
+      // prize add by yanliang for 抓全部窗口：一次拿到所有窗口及归属, 20261205-end
+      // prize add by yanliang for 设备截图页：抓屏 + 布局树, 20261029-end
+
+      // prize add by yanliang for 设备截图页：窗口命令探测, 20261102-start
+      case 'adb-probe':
+        if (ctx.req.method !== 'POST') throw new Error('该接口只接受 POST');
+        return probe((body.serial || q.get('serial') || '').trim(), body.key);
+      // prize add by yanliang for 设备截图页：窗口命令探测, 20261102-end
+
+      // prize add by yanliang for 设备截图页：应用安装信息（只读）, 20261206-start
+      case 'adb-appinfo':
+        if (ctx.req.method !== 'POST') throw new Error('该接口只接受 POST');
+        return appInfo((body.serial || q.get('serial') || '').trim(), body.pkg);
+      // prize add by yanliang for 设备截图页：应用安装信息（只读）, 20261206-end
+
+      default:
+        throw new Error('未知接口');
+    }
+  }
+
+  return { handle, ensureAdb: () => ensureAdb(true), status, sendShot };
+}
+// prize add by yanliang for ADB 框架替换模块（配对版）, 20261029-end
+
+module.exports = { createAdb };

@@ -13,6 +13,55 @@ const esc = (s) =>
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 
+/* prize add by yanliang for 顶栏功能入口改成独立窗口，不再覆盖当前页, 20261206-start */
+// 顶栏的功能页统一走 ?panel=xxx：点击开一个新窗口，原页面留在原地。
+// 每个功能固定窗口名，重复点击只会聚焦已经开着的那个窗口。
+window.gdvPanel = (() => {
+  const KEY = 'panel';
+
+  function param() {
+    try {
+      return new URLSearchParams(location.search).get(KEY) || '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function open(name) {
+    const url = new URL(location.href);
+    url.search = '';
+    url.hash = '';
+    url.searchParams.set(KEY, name);
+    // 带尺寸参数才会开成独立窗口（而不是新标签页），方便和主页面并排放
+    const vw = Math.max(900, Math.min(1680, (screen.availWidth || 1400) - 100));
+    const vh = Math.max(640, Math.min(1050, (screen.availHeight || 900) - 100));
+    const feat = `width=${vw},height=${vh},left=50,top=40`;
+    const w = window.open(url.toString(), 'gdv-panel-' + name, feat);
+    if (!w) return false;
+    try {
+      w.focus();
+    } catch (_) {}
+    return true;
+  }
+
+  function is(name) {
+    return param() === name;
+  }
+
+  // 从主页面开出来的窗口直接关；手动输 URL 打开的回到主页面，不留空白壳
+  function closeWindow() {
+    if (window.opener) {
+      window.close();
+      return true;
+    }
+    location.href = '/';
+    return true;
+  }
+
+  return { param, open, is, closeWindow };
+})();
+/* prize add by yanliang for 顶栏功能入口改成独立窗口，不再覆盖当前页, 20261206-end */
+
 function relTime(iso) {
   const t = new Date(iso).getTime();
   if (!t) return '';
@@ -4338,6 +4387,11 @@ function bindEvents() {
 // prize add by yanliang for 初始化页面, 20261022-start
 async function init() {
   const params = new URLSearchParams(location.search);
+  // 独立功能窗口只跑对应模块，不在后台再拉一遍仓库
+  if (params.get('panel')) {
+    applyTheme();
+    return;
+  }
   if (params.get('view') === 'inline' || params.get('view') === 'split') {
     state.view = params.get('view');
   }

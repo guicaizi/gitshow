@@ -225,6 +225,7 @@
     if (page) page.classList.add('hidden');
     document.body.classList.remove('log-open');
     if (page) page.innerHTML = '';
+    if (window.gdvPanel && window.gdvPanel.is('log')) window.gdvPanel.closeWindow();
   }
 
   /* ---------------- 设备 ---------------- */
@@ -1363,7 +1364,10 @@
 
   function bindEntry() {
     const btn = $('logBtn');
-    if (btn) btn.addEventListener('click', openPanel);
+    if (btn)
+      btn.addEventListener('click', () => {
+        if (!window.gdvPanel || !window.gdvPanel.open('log')) openPanel();
+      });
     // 点空白处收起收藏夹（只绑一次，别放在每次开面板的 bind 里）
     document.addEventListener('click', (e) => {
       if (!S.open || !S.fav.open) return;
@@ -1379,6 +1383,7 @@
       }
       closePanel();
     });
+    if (window.gdvPanel && window.gdvPanel.is('log')) openPanel();
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bindEntry);

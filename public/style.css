@@ -4515,6 +4515,28 @@ body.shot-col-resize * { user-select: none; }
   color: var(--text);
 }
 
+/* prize add by yanliang for 应用安装信息页：包名查询条与路径展示, 20261206-start */
+.shot-app-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.shot-app-bar .adb-input { flex: 1; min-width: 0; }
+.shot-app-bar .shot-probe-note.inline {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  white-space: nowrap;
+}
+.shot-tbl code, .shot-app-bar code {
+  font-family: var(--mono);
+  font-size: 11px;
+  word-break: break-all;
+}
+/* prize add by yanliang for 应用安装信息页：包名查询条与路径展示, 20261206-end */
+
 .shot-probe-raw {
   margin-top: 4px;
   border-top: 1px dashed var(--border);

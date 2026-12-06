@@ -330,6 +330,7 @@
     const modal = $('adbModal');
     if (mask) mask.classList.add('hidden');
     if (modal) modal.innerHTML = '';
+    if (window.gdvPanel && window.gdvPanel.is('adb')) window.gdvPanel.closeWindow();
   }
 
   /* ---------------- 设备区 ---------------- */
@@ -1361,7 +1362,9 @@
   function bindEntry() {
     const btn = $('adbBtn');
     if (!btn) return;
-    btn.addEventListener('click', openPanel);
+    btn.addEventListener('click', () => {
+      if (!window.gdvPanel || !window.gdvPanel.open('adb')) openPanel();
+    });
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape' || !S.open) return;
       if (S.view === 'pick') backToList();
@@ -1382,6 +1385,7 @@
         paintEntry(S.status);
       })
       .catch(() => {});
+    if (window.gdvPanel && window.gdvPanel.is('adb')) openPanel();
   }
 
   if (document.readyState === 'loading') {

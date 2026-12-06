@@ -301,6 +301,7 @@
       page.innerHTML = '';
     }
     document.body.classList.remove('video-open');
+    if (window.gdvPanel && window.gdvPanel.is('video')) window.gdvPanel.closeWindow();
   }
 
   /* ---------------- 载入视频 ---------------- */
@@ -965,7 +966,10 @@
 
   function bindEntry() {
     const btn = $('videoBtn');
-    if (btn) btn.addEventListener('click', openPage);
+    if (btn)
+      btn.addEventListener('click', () => {
+        if (!window.gdvPanel || !window.gdvPanel.open('video')) openPage();
+      });
 
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && S.open) {
@@ -980,6 +984,7 @@
       }
       onKey(e);
     });
+    if (window.gdvPanel && window.gdvPanel.is('video')) openPage();
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bindEntry);

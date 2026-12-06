@@ -42,6 +42,12 @@
     hitWins: [],
     winPoint: null,
     // prize add by yanliang for 抓全部窗口：包括状态栏/悬浮层，并能点图查归属, 20261205-end
+    // prize add by yanliang for 应用安装信息：目录 / 渠道 / 提权装包步骤, 20261206-start
+    appPkg: '',
+    appInfo: null,
+    appError: '',
+    appLoading: false,
+    // prize add by yanliang for 应用安装信息：目录 / 渠道 / 提权装包步骤, 20261206-end
   };
 
   function $(id) {
@@ -147,6 +153,7 @@
               <button class="shot-tab" data-tab="click">可点清单</button>
               <button class="shot-tab" data-tab="issue">问题诊断</button>
               <button class="shot-tab" data-tab="wins">全部窗口</button>
+              <button class="shot-tab" data-tab="app">应用与安装</button>
               <button class="shot-tab" data-tab="cmd">命令速查</button>
               <button class="shot-tab-mini" id="shotTableFold" title="收起或展开表格">收起</button>
             </div>
@@ -201,6 +208,12 @@
     S.selWin = null;
     S.hitWins = [];
     S.winPoint = null;
+    S.appPkg = '';
+    S.appInfo = null;
+    S.appError = '';
+    S.appLoading = false;
+    // 独立窗口里点关闭就直接关窗口，别留一个空壳页
+    if (window.gdvPanel && window.gdvPanel.is('shot')) window.gdvPanel.closeWindow();
   }
 
   /* ---------------- 抓取 ---------------- */
@@ -322,6 +335,11 @@
       paintDetail(null);
       paintSub();
       paintPlaceholder('');
+      // 应用页打开时，重新抓屏后按新的焦点包刷新一次
+      if (S.tab === 'app') {
+        const p = appPkgFromFocus();
+        if (p) loadAppInfo(p, true);
+      }
       if (S.zoom === 'fit') applyFit();
     } catch (err) {
       S.error = err.message || String(err);
@@ -864,6 +882,210 @@
     );
   }
   // prize add by yanliang for 全部窗口表格：uiautomator 只看见焦点窗，这里补齐系统栏和悬浮层, 20261205-end
+
+  // prize add by yanliang for 应用安装信息：目录 / 渠道 / 提权装包步骤, 20261206-start
+  // 从焦点窗口 / 顶层应用里猜包名，猜不到就让用户手填
+  function appPkgFromFocus() {
+    const list = [
+      S.layout && S.layout.focus,
+      S.winInfo && S.winInfo.resumed,
+      S.winInfo && S.winInfo.focus,
+    ];
+    for (const v of list) {
+      if (!v) continue;
+      const m = /([A-Za-z0-9_.$]+)\s*\//.exec(String(v));
+      if (m && m[1].includes('.')) return m[1];
+    }
+    return '';
+  }
+
+  const CHANNELS = {
+    'com.android.shell': 'adb / shell 安装（adb install 或 push）',
+    'com.android.vending': 'Google Play 商店',
+    'com.vivo.appstore': 'vivo 应用商店',
+    'com.vivo.market': 'vivo 应用商店',
+    'com.miui.packageinstaller': '小米包安装器 / 应用商店',
+    'com.oppo.market': 'OPPO 软件商店',
+    'com.android.packageinstaller': '系统包安装器（本地 APK）',
+    'com.tencent.android.qqdownloader': '应用宝',
+  };
+
+  function installChannel(info) {
+    const ins = ((info && info.installerPackageName) || '').trim();
+    const ini = ((info && info.initiatingPackageName) || '').trim();
+    const org = ((info && info.originatingPackageName) || '').trim();
+    const who = [ins, ini, org].find((x) => x && x !== 'null');
+    if (!who) return '系统预置 / 无安装来源（多为 ROM 内置或直接 push）';
+    const label = CHANNELS[who] || who;
+    return `${label} · installer=${ins || 'null'}`;
+  }
+
+  function appStepRows(info) {
+    const dev = info.device || {};
+    const s = S.serial;
+    const pkg = info.pkg;
+    const sysPath = (info.paths || []).find((p) => /^\/(system|vendor|product|system_ext)\//.test(p)) || '';
+    const targetDir = sysPath ? sysPath.replace(/\/[^/]+$/, '') : '/system/priv-app/<应用目录>';
+    const rows = [];
+    const step = (name, cmd, note, state, cls) =>
+      rows.push(
+        tr(
+          [
+            td(name),
+            tdRaw(`<code>${esc(cmd)}</code>`),
+            td(note, 'muted'),
+            td(state, cls || ''),
+          ],
+          ` class="jump" data-cmd="${esc(cmd)}"`
+        )
+      );
+
+    step(
+      '1 · 提权',
+      `adb -s ${s} root`,
+      'user 版本会被拒（cannot run as root），需 userdebug / eng 或已 root 的 boot',
+      dev.root ? '已 root · uid=' + (dev.uid || '0') : '尚未 root',
+      dev.root ? 'good' : 'warn'
+    );
+    step(
+      '2 · 分区可写',
+      `adb -s ${s} remount`,
+      'Android 10+ 可能要先 adb disable-verity 并重启；失败可试 adb shell mount -o rw,remount /',
+      dev.systemWritable ? '/system 显示 rw' : dev.root ? 'root 但未确认可写' : '先完成第 1 步',
+      dev.systemWritable ? 'good' : 'warn'
+    );
+    if (sysPath) {
+      const apkName = sysPath.split('/').pop() || 'base.apk';
+      step(
+        '3 · 系统应用替换',
+        `adb -s ${s} push <本地.apk> ${targetDir}/${apkName}`,
+        '系统应用要替换原 APK 路径，普通 pm install 改不到 /system 里的那份',
+        '目标：' + targetDir
+      );
+      step('4 · 权限对齐', `adb -s ${s} shell chmod 644 ${sysPath}`, 'push 后权限不对会导致应用起不来', '按需');
+      step('5 · 落盘重启', `adb -s ${s} shell sync && adb -s ${s} reboot`, 'sync 后再重启，确认新 APK 生效', '按需');
+    } else {
+      step(
+        '3 · 普通安装',
+        `adb -s ${s} install -r -d -g -t <本地.apk>`,
+        'APK 在 /data/app，更新不用提权；若需要 system / privileged 权限，必须 push 到 /system/priv-app',
+        '当前在 data 分区'
+      );
+    }
+    step(
+      '校验',
+      `adb -s ${s} shell pm path ${pkg}`,
+      '确认安装路径和版本已更新',
+      '只读'
+    );
+    return rows;
+  }
+
+  function tabApp() {
+    if (!S.serial) return '<div class="shot-tbl-empty">还没有设备：先用 USB 连上并允许调试</div>';
+    const bar =
+      `<div class="shot-app-bar">` +
+      `<input id="shotAppPkg" class="adb-input" spellcheck="false" placeholder="包名，例如 com.example.app" value="${esc(S.appPkg)}" />` +
+      `<button class="btn small primary" data-act="app-query">查询</button>` +
+      `<span class="shot-probe-note inline">包名默认取当前焦点，也可手填</span>` +
+      `</div>`;
+    if (S.appLoading) return bar + '<div class="shot-probe-loading">正在读取包目录、安装渠道和 root 状态…</div>';
+    if (S.appError) return bar + `<div class="shot-probe-err">${esc(S.appError)}</div>`;
+    const info = S.appInfo;
+    if (!info) {
+      return (
+        bar +
+        '<div class="shot-tbl-empty">点「查询」读取当前应用的安装目录、渠道和提权装包步骤</div>'
+      );
+    }
+    const d = info.device || {};
+    const cards = blockHtml({
+      type: 'cards',
+      items: [
+        ['包名', info.pkg || '-'],
+        ['版本', [info.info.versionName, info.info.versionCode].filter(Boolean).join(' · ') || '-'],
+        ['安装渠道', installChannel(info.info), 'good'],
+        [
+          '设备身份',
+          d.root ? 'root · uid=' + (d.uid || '0') : 'shell · uid=' + (d.uid || '非 0'),
+          d.root ? 'good' : 'warn',
+        ],
+        ['系统版本类型', d.buildType || '-', d.buildType === 'user' ? 'warn' : ''],
+      ],
+    });
+    const pathHtml = (info.paths || []).length
+      ? info.paths.map((p) => `<div><code>${esc(p)}</code></div>`).join('')
+      : '（pm path 没返回路径）';
+    const localHtml = (info.localDirs || []).length
+      ? info.localDirs.map((p) => `<div><code>${esc(p)}</code></div>`).join('')
+      : '（还没有保存过 adb 配对目录）';
+    const dirTable = tblHtml(
+      ['位置', '路径'],
+      [
+        tr([td('设备 APK 路径'), tdRaw(pathHtml)], ''),
+        tr([td('应用数据目录 dataDir'), td(info.info.dataDir || '-')]),
+        tr([td('代码目录 codePath'), td(info.info.codePath || '-')]),
+        tr([td('资源路径 resourcePath'), td(info.info.resourcePath || '-')]),
+        tr([td('本地 Android 目录（已存配对）'), tdRaw(localHtml)], ''),
+      ],
+      'APK 路径来自 pm path；本地目录来自 adb 页保存的配对，用来对照源码/产物位置'
+    );
+    const installTable = tblHtml(
+      ['字段', '值'],
+      [
+        ['installerPackageName', info.info.installerPackageName || 'null'],
+        ['initiatingPackageName', info.info.initiatingPackageName || 'null'],
+        ['originatingPackageName', info.info.originatingPackageName || 'null'],
+        ['首次安装', info.info.firstInstallTime || '-'],
+        ['最后更新', info.info.lastUpdateTime || '-'],
+        ['flags', info.info.pkgFlags || info.info.flags || '-'],
+      ]
+        .map((r) => tr([td(r[0]), td(r[1])]))
+        .join(''),
+      'installer 为空/null 通常是系统预置或 adb push；com.android.shell 表示由 adb/shell 安装'
+    );
+    const stepTable = tblHtml(
+      ['步骤', '命令', '判断依据', '当前状态'],
+      appStepRows(info).join(''),
+      '这里只做只读查询；命令点一行即可复制，不会自动执行安装或重启'
+    );
+    const mount = (d.mounts || '').trim();
+    return (
+      bar +
+      cards +
+      `<div class="shot-probe-sec"><div class="shot-probe-sec-title">安卓目录位置</div>${dirTable}</div>` +
+      `<div class="shot-probe-sec"><div class="shot-probe-sec-title">安装渠道与版本</div>${installTable}</div>` +
+      `<div class="shot-probe-sec"><div class="shot-probe-sec-title">提权安装包逻辑</div>${stepTable}</div>` +
+      (mount ? blockHtml({ type: 'raw', text: mount }) : '') +
+      blockHtml({ type: 'raw', text: (info.raw && info.raw.dump) || '' })
+    );
+  }
+
+  async function loadAppInfo(pkg, force) {
+    if (!S.serial || S.appLoading) return;
+    const target = String(pkg || '').trim() || appPkgFromFocus();
+    if (!target) {
+      S.appInfo = null;
+      S.appError = '没解析出包名，请在上面的输入框里手填';
+      paintTables();
+      return;
+    }
+    if (!force && S.appInfo && S.appInfo.pkg === target) return;
+    S.appPkg = target;
+    S.appLoading = true;
+    S.appError = '';
+    S.appInfo = null;
+    paintTables();
+    try {
+      S.appInfo = await apiPost('adb-appinfo', { serial: S.serial, pkg: target });
+    } catch (err) {
+      S.appError = err.message || String(err);
+    } finally {
+      S.appLoading = false;
+      paintTables();
+    }
+  }
+  // prize add by yanliang for 应用安装信息：目录 / 渠道 / 提权装包步骤, 20261206-end
 
   /* ---------------- 命令结果分析 ---------------- */
 
@@ -1413,6 +1635,10 @@
     if (S.folded) return;
     if (S.tab === 'wins') {
       box.innerHTML = tabWindows();
+      return;
+    }
+    if (S.tab === 'app') {
+      box.innerHTML = tabApp();
       return;
     }
     if (!S.tree.length) {
@@ -1969,6 +2195,7 @@
         S.tab = t.dataset.tab;
         tabs.querySelectorAll('.shot-tab').forEach((el) => el.classList.toggle('on', el === t));
         paintTables();
+        if (S.tab === 'app') loadAppInfo(S.appPkg);
       });
 
     const fold = $('shotTableFold');
@@ -1980,8 +2207,14 @@
       });
 
     const tables = $('shotTables');
-    if (tables)
+    if (tables) {
       tables.addEventListener('click', (e) => {
+        const query = e.target.closest('[data-act="app-query"]');
+        if (query) {
+          const input = $('shotAppPkg');
+          loadAppInfo(input ? input.value : '', true);
+          return;
+        }
         const row = e.target.closest('tr.jump');
         if (!row) return;
         if (row.dataset.widx) {
@@ -2007,6 +2240,12 @@
         paintTree();
         selectNode(node, { scroll: true, reveal: true });
       });
+      tables.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' || e.target.id !== 'shotAppPkg') return;
+        e.preventDefault();
+        loadAppInfo(e.target.value, true);
+      });
+    }
 
     bindSplit();
   }
@@ -2064,9 +2303,13 @@
   function init() {
     const btn = $('shotBtn');
     if (!btn) return;
-    btn.addEventListener('click', openPage);
+    btn.addEventListener('click', () => {
+      // 新窗口打开，原页面不被覆盖；浏览器拦弹窗时退回当前页
+      if (!window.gdvPanel || !window.gdvPanel.open('shot')) openPage();
+    });
     // 只绑一次：页面每次打开都重绑会在关闭时叠一堆监听
     document.addEventListener('keydown', onKey);
+    if (window.gdvPanel && window.gdvPanel.is('shot')) openPage();
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

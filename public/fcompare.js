@@ -270,6 +270,7 @@
       page.innerHTML = '';
     }
     document.body.classList.remove('fc-open');
+    if (window.gdvPanel && window.gdvPanel.is('fc')) window.gdvPanel.closeWindow();
   }
 
   /* ---------------- 事件绑定 ---------------- */
@@ -901,7 +902,11 @@
 
   function bindEntry() {
     const btn = $('fcBtn');
-    if (btn) btn.addEventListener('click', openPage);
+    if (btn)
+      btn.addEventListener('click', () => {
+        if (!window.gdvPanel || !window.gdvPanel.open('fc')) openPage();
+      });
+    if (window.gdvPanel && window.gdvPanel.is('fc')) openPage();
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bindEntry);
