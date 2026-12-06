@@ -48,6 +48,7 @@
     appInfo: null,
     appError: '',
     appLoading: false,
+    appManual: false, // 手填包名后不再被焦点应用自动覆盖
     // prize add by yanliang for 应用安装信息：目录 / 渠道 / 提权装包步骤, 20261206-end
   };
 
@@ -214,6 +215,7 @@
     S.appInfo = null;
     S.appError = '';
     S.appLoading = false;
+    S.appManual = false;
     // 独立窗口里点关闭就直接关窗口，别留一个空壳页
     if (window.gdvPanel && window.gdvPanel.is('shot')) window.gdvPanel.closeWindow();
   }
@@ -339,7 +341,7 @@
       paintPlaceholder('');
       // 应用页打开时，重新抓屏后按新的焦点包刷新一次
       if (S.tab === 'app') {
-        const p = appPkgFromFocus();
+        const p = S.appManual ? S.appPkg : appPkgFromFocus();
         if (p) loadAppInfo(p, true);
       }
       if (S.zoom === 'fit') applyFit();
@@ -536,7 +538,7 @@
     }
     const dev = S.devices.find((d) => d.serial === S.serial) || {};
     const st = S.stats || {};
-    const focus = (S.layout && S.layout.focus) || '';
+    const focus = (S.layout && S.layout.focus) || (S.winInfo && S.winInfo.focus) || '';
     const rows = [
       ['设备', `${dev.model || sh.serial}${dev.release ? ' · Android ' + dev.release : ''}`],
       ['分辨率', `${sh.width}×${sh.height}${sh.screen && sh.screen.density ? ' · ' + sh.screen.density + 'dpi' : ''}`],
@@ -886,19 +888,77 @@
   // prize add by yanliang for 全部窗口表格：uiautomator 只看见焦点窗，这里补齐系统栏和悬浮层, 20261205-end
 
   // prize add by yanliang for 应用安装信息：目录 / 渠道 / 提权装包步骤, 20261206-start
-  // 从焦点窗口 / 顶层应用里猜包名，猜不到就让用户手填
+  // 从窗口名里抠归属包名：com.android.systemui/com.android.systemui.xxx 只取前半段；
+  // NotificationShade / StatusBar 这类没有包名的返回空，交给窗口表兜底
+  function pkgFromWinName(name) {
+    const m = /\b([A-Za-z][\w]*(?:\.[\w]+)+)(?=[/\s:}]|$)/.exec(String(name || ''));
+    return m ? m[1] : '';
+  }
+
+  // mCurrentFocus 指向的那个窗口在窗口表里的条目（按名或 hash 前缀匹配）
+  function focusWindowEntry() {
+    const f = String((S.winInfo && S.winInfo.focus) || '');
+    const m = /Window\{([^}]*)\}/.exec(f);
+    if (!m) return null;
+    const key = m[1].trim();
+    const hash = key.split(/\s+/)[0];
+    const list = S.windows || [];
+    return (
+      list.find((w) => String(w.name || '') === key) ||
+      (hash ? list.find((w) => String(w.name || '').startsWith(hash)) : null) ||
+      null
+    );
+  }
+
+  // 状态栏 / 导航栏 / 手势条 / 指纹层 / 输入法这类常驻窗口一直是"在屏最上层"，不能当焦点应用
+  // 注意 ty= 打印出来的是不带 TYPE_ 前缀的名字：STATUS_BAR / NAVIGATION_BAR_PANEL / SECURE_SYSTEM_OVERLAY
+  const FOCUS_SKIP_TYPES = /^(?:TYPE_)?(STATUS_BAR|STATUS_BAR_ADDITIONAL|STATUS_BAR_SUB_PANEL|STATUS_BAR_PANEL|NAVIGATION_BAR|NAVIGATION_BAR_PANEL|NOTIFICATION_SHADE|INPUT_METHOD|INPUT_METHOD_DIALOG|SECURE_SYSTEM_OVERLAY|DISPLAY_OVERLAY|MAGNIFICATION_OVERLAY|SYSTEM_GESTURE_EXCLUSION|POINTER|TOAST|VOLUME_OVERLAY|SCREENSHOT)$/;
+  const FOCUS_SKIP_PKG = /^android$|\.(upslide|inputmethod|fingerprintui)(\.|$)/i;
+
+  // 优先取在屏最上层的应用窗口（type 1~99 是 Activity 窗口）；没有应用窗口就不给这个候选，
+  // 免得把指纹层 / 手势条当成"焦点应用"
+  function topVisibleWindow() {
+    const onScreen = (S.windows || []).filter((w) => w.onScreenNow && w.pkg);
+    const topOf = (arr) => arr.slice().sort((a, b) => (b.layer || 0) - (a.layer || 0))[0] || null;
+    const apps = onScreen.filter((w) => w.typeNum >= 1 && w.typeNum <= 99);
+    if (apps.length) return { win: topOf(apps), from: '顶层应用窗口' };
+    const noBar = onScreen.filter(
+      (w) => !FOCUS_SKIP_TYPES.test(String(w.type || '')) && !FOCUS_SKIP_PKG.test(String(w.pkg || ''))
+    );
+    if (noBar.length) return { win: topOf(noBar), from: '顶部可见窗口' };
+    return null;
+  }
+
+  // 焦点应用候选，按「离眼睛最近」排：mCurrentFocus 窗 → 顶部可见窗 → uiautomator 根节点 → 顶层 Activity
+  function focusCandidates() {
+    const out = [];
+    const push = (pkg, from, win) => {
+      const p = String(pkg || '').trim();
+      if (!p || !/^[A-Za-z0-9_.$]{1,200}$/.test(p)) return;
+      if (out.some((x) => x.pkg === p)) return;
+      out.push({ pkg: p, from, win: win || '' });
+    };
+    const focusLine = (S.winInfo && S.winInfo.focus) || '';
+    const fw = focusWindowEntry();
+    const focusPkg = (fw && fw.pkg) || pkgFromWinName(fw ? fw.name : focusLine);
+    const focusWin = (fw && fw.name) || focusLine;
+    // mCurrentFocus 的窗口名形如 com.android.systemui:2b7220e u0 NotificationShade，包名在冒号前。
+    // 窗口已经不在屏（收起状态栏/切后台）时 mCurrentFocus 会滞后，这时不当第一顺位
+    if (!fw || fw.onScreenNow) push(focusPkg, '焦点窗口', focusWin);
+    // uiautomator 抓到的那棵树就是真正渲染在前台的内容，比窗口层级更实在
+    const root = (S.tree && S.tree[0]) || null;
+    push(root && root.pkg, '布局根节点');
+    const tp = topVisibleWindow();
+    if (tp) push(tp.win.pkg, tp.from, tp.win.name);
+    if (fw && !fw.onScreenNow) push(focusPkg, '焦点窗口（已不在屏）', focusWin);
+    push(pkgFromWinName(S.winInfo && S.winInfo.resumed), '顶层 Activity');
+    return out;
+  }
+
+  // 默认取「焦点应用」：屏幕上真正那一层的归属包
   function appPkgFromFocus() {
-    const list = [
-      S.layout && S.layout.focus,
-      S.winInfo && S.winInfo.resumed,
-      S.winInfo && S.winInfo.focus,
-    ];
-    for (const v of list) {
-      if (!v) continue;
-      const m = /([A-Za-z0-9_.$]+)\s*\//.exec(String(v));
-      if (m && m[1].includes('.')) return m[1];
-    }
-    return '';
+    const c = focusCandidates();
+    return c.length ? c[0].pkg : '';
   }
 
   const CHANNELS = {
@@ -1006,12 +1066,30 @@
 
   function tabApp() {
     if (!S.serial) return '<div class="shot-tbl-empty">还没有设备：先用 USB 连上并允许调试</div>';
+    // 焦点应用候选：默认第一个，点一下就能切到别的候选（比如控制中心是 SystemUI，桌面是 launcher）
+    const cands = focusCandidates();
+    const candHtml = cands.length
+      ? `<div class="shot-app-cands">` +
+        `<span class="shot-app-cands-k">焦点应用</span>` +
+        cands
+          .map((c, i) => {
+            const on = c.pkg === S.appPkg ? ' on' : '';
+            return (
+              `<button class="shot-app-cand${on}" data-pkg="${esc(c.pkg)}" title="${esc(
+                c.from + (c.win ? ' · ' + c.win : '')
+              )}">${esc(c.from)} · ${esc(c.pkg)}</button>`
+            );
+          })
+          .join('') +
+        `</div>`
+      : `<div class="shot-app-cands"><span class="shot-app-cands-k">焦点应用</span><span class="shot-probe-note inline">没解析出包名，请在下面手填</span></div>`;
     const bar =
       `<div class="shot-app-bar">` +
       `<input id="shotAppPkg" class="adb-input" spellcheck="false" placeholder="包名，例如 com.example.app" value="${esc(S.appPkg)}" />` +
       `<button class="btn small primary" data-act="app-query">查询</button>` +
-      `<span class="shot-probe-note inline">包名默认取当前焦点，也可手填</span>` +
-      `</div>`;
+      `<button class="btn small" data-act="app-focus">用焦点应用</button>` +
+      `</div>` +
+      candHtml;
     if (S.appLoading) return bar + '<div class="shot-probe-loading">正在读取包目录、安装渠道和 root 状态…</div>';
     if (S.appError) return bar + `<div class="shot-probe-err">${esc(S.appError)}</div>`;
     const info = S.appInfo;
@@ -2233,7 +2311,7 @@
         S.tab = t.dataset.tab;
         tabs.querySelectorAll('.shot-tab').forEach((el) => el.classList.toggle('on', el === t));
         paintTables();
-        if (S.tab === 'app') loadAppInfo(S.appPkg);
+        if (S.tab === 'app') loadAppInfo(S.appManual ? S.appPkg : appPkgFromFocus());
       });
 
     const fold = $('shotTableFold');
@@ -2250,7 +2328,20 @@
         const query = e.target.closest('[data-act="app-query"]');
         if (query) {
           const input = $('shotAppPkg');
+          S.appManual = true;
           loadAppInfo(input ? input.value : '', true);
+          return;
+        }
+        const focusBtn = e.target.closest('[data-act="app-focus"]');
+        if (focusBtn) {
+          S.appManual = false;
+          loadAppInfo(appPkgFromFocus(), true);
+          return;
+        }
+        const cand = e.target.closest('.shot-app-cand[data-pkg]');
+        if (cand) {
+          S.appManual = false;
+          loadAppInfo(cand.dataset.pkg, true);
           return;
         }
         const row = e.target.closest('tr.jump');
@@ -2281,6 +2372,7 @@
       tables.addEventListener('keydown', (e) => {
         if (e.key !== 'Enter' || e.target.id !== 'shotAppPkg') return;
         e.preventDefault();
+        S.appManual = true;
         loadAppInfo(e.target.value, true);
       });
     }
