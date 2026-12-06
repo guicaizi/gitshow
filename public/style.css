@@ -4020,6 +4020,8 @@ body.mode-source .repo-open { flex: 1; max-width: 820px; }
 body.shot-open { overflow: hidden; }
 body.shot-col-resize { cursor: col-resize; }
 body.shot-col-resize * { user-select: none; }
+body.shot-row-resize { cursor: row-resize; }
+body.shot-row-resize * { user-select: none; }
 
 .shot-bar {
   display: flex;
@@ -4242,8 +4244,27 @@ body.shot-col-resize * { user-select: none; }
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
+  /* 高度可拖：默认 196px（页签 + 168px 表格），拖动后走内联 height */
+  height: var(--shot-table-h, 196px);
+  min-height: 72px;
   border-bottom: 1px solid var(--border-soft);
 }
+
+.shot-tables.folded {
+  /* 收起时只留页签：内联高度也要让位 */
+  height: auto !important;
+  min-height: 0;
+}
+
+/* 表格与过滤/布局树之间的横向分隔条 */
+.shot-hsplit {
+  flex: 0 0 6px;
+  cursor: row-resize;
+  background: var(--border-soft);
+  transition: background .12s;
+}
+
+.shot-hsplit:hover { background: var(--accent-soft); }
 
 .shot-tabs {
   display: flex;
@@ -4288,7 +4309,9 @@ body.shot-col-resize * { user-select: none; }
 .shot-tab-mini:hover { color: var(--text); }
 
 .shot-table-wrap {
-  max-height: 168px;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
   overflow: auto;
   padding: 2px 8px 6px;
 }
@@ -4364,6 +4387,77 @@ body.shot-col-resize * { user-select: none; }
 }
 
 .shot-tbl td.run { color: var(--accent); }
+
+/* 应用与安装：命令/路径要完整显示，不再单行省略 */
+.shot-tbl.wrap {
+  table-layout: fixed;
+}
+
+.shot-tbl.wrap th,
+.shot-tbl.wrap td {
+  max-width: none;
+  white-space: normal;
+  overflow: hidden;
+  text-overflow: clip;
+  vertical-align: top;
+  line-height: 1.55;
+}
+
+.shot-tbl.wrap td:nth-child(1) {
+  white-space: nowrap;
+}
+
+.shot-tbl.wrap td code {
+  white-space: pre-wrap;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
+/* 提权步骤表：三列，命令那列拿大头，依据/实测放在命令下面 */
+.shot-tbl.step-tbl th:nth-child(1),
+.shot-tbl.step-tbl td:nth-child(1) {
+  width: 18%;
+}
+.shot-tbl.step-tbl th:nth-child(2),
+.shot-tbl.step-tbl td:nth-child(2) {
+  width: 63%;
+}
+
+.shot-step-name {
+  font-family: var(--sans);
+  font-size: 11px;
+  color: var(--text);
+}
+
+/* 目录表：位置一列固定，路径给它剩下的宽度 */
+.shot-tbl.dir-tbl th:nth-child(1),
+.shot-tbl.dir-tbl td:nth-child(1) {
+  width: 34%;
+}
+
+/* 安装渠道表：字段短，值可能很长 */
+.shot-tbl.install-tbl th:nth-child(1),
+.shot-tbl.install-tbl td:nth-child(1) {
+  width: 40%;
+}
+
+.shot-cmd-res {
+  margin-top: 4px;
+  padding-top: 3px;
+  border-top: 1px dashed var(--border-soft);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+
+.shot-cmd-note {
+  margin-top: 2px;
+  font-family: var(--sans);
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--text-3);
+}
 
 /* 命令结果分析弹层 */
 .shot-probe-mask {

@@ -28,6 +28,7 @@
     scale: 1,
     tab: 'overview', // 分析表格当前页签
     folded: false,
+    tableH: 0, // 分析表格高度，0 = 用默认值
     flat: null, // 扁平化后的节点数组，表格共用
     boxes: false,
     stageW: 0,
@@ -159,6 +160,7 @@
             </div>
             <div class="shot-table-wrap" id="shotTables"></div>
           </div>
+          <div class="shot-hsplit" id="shotHSplit" title="拖动调整表格高度，双击复位"></div>
           <div class="shot-find">
             <input id="shotFilter" class="adb-input" spellcheck="false" placeholder="过滤 text / id / class，回车跳第一条" />
             <label class="adb-chk"><input type="checkbox" id="shotClickOnly" />只看可点</label>
@@ -629,9 +631,9 @@
     return `<tr${attrs || ''}>${cells.join('')}</tr>`;
   }
 
-  function tblHtml(head, body, note) {
+  function tblHtml(head, body, note, cls) {
     return (
-      `<table class="shot-tbl"><thead><tr>` +
+      `<table class="shot-tbl${cls ? ' ' + cls : ''}"><thead><tr>` +
       head.map((h) => `<th>${esc(h)}</th>`).join('') +
       `</tr></thead><tbody>${body}</tbody></table>` +
       (note ? `<div class="shot-tbl-note">${esc(note)}</div>` : '')
@@ -926,14 +928,27 @@
     const pkg = info.pkg;
     const sysPath = (info.paths || []).find((p) => /^\/(system|vendor|product|system_ext)\//.test(p)) || '';
     const targetDir = sysPath ? sysPath.replace(/\/[^/]+$/, '') : '/system/priv-app/<应用目录>';
+    const rawPath = String((info.raw && info.raw.path) || '').trim();
+    const mntLine =
+      String(dev.mounts || '')
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find((l) => /\s\/system\s/.test(l)) || '';
     const rows = [];
-    const step = (name, cmd, note, state, cls) =>
+    // result 是这条命令刚才实际跑出来的输出（只读命令才有），换行原样保留
+    // 判断依据并到命令下面：右侧面板通常只有 600px，四列挤在一起命令会被切碎
+    const step = (name, cmd, note, state, cls, result) =>
       rows.push(
         tr(
           [
-            td(name),
-            tdRaw(`<code>${esc(cmd)}</code>`),
-            td(note, 'muted'),
+            td(name, 'shot-step-name'),
+            tdRaw(
+              `<code>${esc(cmd)}</code>` +
+                (result
+                  ? `<div class="shot-cmd-res">${esc(result).replace(/\r?\n/g, '<br>')}</div>`
+                  : '') +
+                (note ? `<div class="shot-cmd-note">依据：${esc(note)}</div>` : '')
+            ),
             td(state, cls || ''),
           ],
           ` class="jump" data-cmd="${esc(cmd)}"`
@@ -943,24 +958,30 @@
     step(
       '1 · 提权',
       `adb -s ${s} root`,
-      'user 版本会被拒（cannot run as root），需 userdebug / eng 或已 root 的 boot',
+      'user 版本会被拒（cannot run as root），需 userdebug / eng',
       dev.root ? '已 root · uid=' + (dev.uid || '0') : '尚未 root',
-      dev.root ? 'good' : 'warn'
+      dev.root ? 'good' : 'warn',
+      '实测 id：uid=' + (dev.uid || '未知') + (dev.root ? '（root）' : '（非 root，shell）')
     );
     step(
       '2 · 分区可写',
       `adb -s ${s} remount`,
-      'Android 10+ 可能要先 adb disable-verity 并重启；失败可试 adb shell mount -o rw,remount /',
+      'Android 10+ 需先 adb disable-verity 并重启；失败可试 mount -o rw,remount /',
       dev.systemWritable ? '/system 显示 rw' : dev.root ? 'root 但未确认可写' : '先完成第 1 步',
-      dev.systemWritable ? 'good' : 'warn'
+      dev.systemWritable ? 'good' : 'warn',
+      mntLine
+        ? '实测 mount：' + mntLine
+        : '实测 mount：没有独立 /system 行（system-as-root，/ 与 /system 同分区，可 adb shell mount | grep " / " 确认）'
     );
     if (sysPath) {
       const apkName = sysPath.split('/').pop() || 'base.apk';
       step(
         '3 · 系统应用替换',
         `adb -s ${s} push <本地.apk> ${targetDir}/${apkName}`,
-        '系统应用要替换原 APK 路径，普通 pm install 改不到 /system 里的那份',
-        '目标：' + targetDir
+        'pm install 改不到 /system 里的那份，必须替换原 APK 路径',
+        '目标：' + targetDir,
+        '',
+        '实测当前 APK：' + sysPath
       );
       step('4 · 权限对齐', `adb -s ${s} shell chmod 644 ${sysPath}`, 'push 后权限不对会导致应用起不来', '按需');
       step('5 · 落盘重启', `adb -s ${s} shell sync && adb -s ${s} reboot`, 'sync 后再重启，确认新 APK 生效', '按需');
@@ -968,7 +989,7 @@
       step(
         '3 · 普通安装',
         `adb -s ${s} install -r -d -g -t <本地.apk>`,
-        'APK 在 /data/app，更新不用提权；若需要 system / privileged 权限，必须 push 到 /system/priv-app',
+        'APK 在 /data/app，更新不用提权；要 system 权限得 push 到 /system/priv-app',
         '当前在 data 分区'
       );
     }
@@ -976,7 +997,9 @@
       '校验',
       `adb -s ${s} shell pm path ${pkg}`,
       '确认安装路径和版本已更新',
-      '只读'
+      '只读',
+      '',
+      rawPath ? '实测输出：' + rawPath : '还没拿到 pm path 输出'
     );
     return rows;
   }
@@ -1019,16 +1042,25 @@
     const localHtml = (info.localDirs || []).length
       ? info.localDirs.map((p) => `<div><code>${esc(p)}</code></div>`).join('')
       : '（还没有保存过 adb 配对目录）';
+    const rawPath = String((info.raw && info.raw.path) || '').trim();
+    const rawPathHtml = rawPath
+      ? rawPath
+          .split(/\r?\n/)
+          .map((l) => `<div><code>${esc(l)}</code></div>`)
+          .join('')
+      : '（pm path 没有输出）';
     const dirTable = tblHtml(
       ['位置', '路径'],
       [
         tr([td('设备 APK 路径'), tdRaw(pathHtml)], ''),
+        tr([td('pm path 原始输出'), tdRaw(rawPathHtml)], ''),
         tr([td('应用数据目录 dataDir'), td(info.info.dataDir || '-')]),
         tr([td('代码目录 codePath'), td(info.info.codePath || '-')]),
         tr([td('资源路径 resourcePath'), td(info.info.resourcePath || '-')]),
         tr([td('本地 Android 目录（已存配对）'), tdRaw(localHtml)], ''),
       ],
-      'APK 路径来自 pm path；本地目录来自 adb 页保存的配对，用来对照源码/产物位置'
+      'APK 路径来自 pm path；本地目录来自 adb 页保存的配对，用来对照源码/产物位置',
+      'wrap dir-tbl'
     );
     const installTable = tblHtml(
       ['字段', '值'],
@@ -1042,12 +1074,14 @@
       ]
         .map((r) => tr([td(r[0]), td(r[1])]))
         .join(''),
-      'installer 为空/null 通常是系统预置或 adb push；com.android.shell 表示由 adb/shell 安装'
+      'installer 为空/null 通常是系统预置或 adb push；com.android.shell 表示由 adb/shell 安装',
+      'wrap install-tbl'
     );
     const stepTable = tblHtml(
-      ['步骤', '命令', '判断依据', '当前状态'],
+      ['步骤', '命令 / 实测输出 / 判断依据', '当前状态'],
       appStepRows(info).join(''),
-      '这里只做只读查询；命令点一行即可复制，不会自动执行安装或重启'
+      '这里只做只读查询；命令点一行即可复制，不会自动执行安装或重启',
+      'wrap step-tbl'
     );
     const mount = (d.mounts || '').trim();
     return (
@@ -1632,6 +1666,10 @@
     const box = $('shotTables');
     if (!box) return;
     box.classList.toggle('hidden', S.folded);
+    const shellBox = box.closest('.shot-tables');
+    if (shellBox) shellBox.classList.toggle('folded', S.folded);
+    const hsplit = $('shotHSplit');
+    if (hsplit) hsplit.classList.toggle('hidden', S.folded);
     if (S.folded) return;
     if (S.tab === 'wins') {
       box.innerHTML = tabWindows();
@@ -2248,6 +2286,7 @@
     }
 
     bindSplit();
+    bindHSplit();
   }
 
   function onKey(e) {
@@ -2265,6 +2304,80 @@
       }
       closePage();
     }
+  }
+
+  /* ---------------- 分析表格高度拖动 ---------------- */
+  // 表格高度不再写死：拖中间那条横线改高度，双击复位，高度记在 localStorage
+  const TABLE_H_KEY = 'gdv.shot.tableH';
+
+  function tableBox() {
+    return document.querySelector('.shot-tables');
+  }
+
+  function tableMax() {
+    const t = tableBox();
+    const right = document.querySelector('.shot-right');
+    if (!t || !right) return 600;
+    const top = t.getBoundingClientRect().top;
+    return Math.max(90, right.getBoundingClientRect().bottom - top - 150);
+  }
+
+  function applyTableH(h) {
+    const t = tableBox();
+    if (!t) return;
+    let v = Number(h || S.tableH || 0);
+    if (!v) {
+      try {
+        v = Number(localStorage.getItem(TABLE_H_KEY)) || 0;
+      } catch (_) {}
+    }
+    if (!v) {
+      t.style.height = '';
+      S.tableH = 0;
+      return;
+    }
+    v = Math.max(72, Math.min(tableMax(), v));
+    t.style.height = v + 'px';
+    S.tableH = v;
+  }
+
+  function bindHSplit() {
+    const split = $('shotHSplit');
+    const t = tableBox();
+    if (!split || !t) return;
+    applyTableH();
+    let drag = false;
+    split.addEventListener('pointerdown', (e) => {
+      drag = true;
+      split.setPointerCapture(e.pointerId);
+      document.body.classList.add('shot-row-resize');
+    });
+    split.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const top = t.getBoundingClientRect().top;
+      const v = Math.max(72, Math.min(tableMax(), e.clientY - top));
+      t.style.height = v + 'px';
+      S.tableH = v;
+    });
+    const stop = () => {
+      if (!drag) return;
+      drag = false;
+      document.body.classList.remove('shot-row-resize');
+      if (S.tableH) {
+        try {
+          localStorage.setItem(TABLE_H_KEY, String(Math.round(S.tableH)));
+        } catch (_) {}
+      }
+    };
+    split.addEventListener('pointerup', stop);
+    split.addEventListener('pointercancel', stop);
+    split.addEventListener('dblclick', () => {
+      t.style.height = '';
+      S.tableH = 0;
+      try {
+        localStorage.removeItem(TABLE_H_KEY);
+      } catch (_) {}
+    });
   }
 
   function bindSplit() {
@@ -2296,6 +2409,7 @@
 
   window.addEventListener('resize', () => {
     if (S.open && S.zoom === 'fit') applyFit();
+    if (S.open && S.tableH) applyTableH(S.tableH);
   });
 
   /* ---------------- 入口 ---------------- */
