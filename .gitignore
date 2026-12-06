@@ -2,9 +2,15 @@
 .tmp-*
 .tmp-edge-profile/
 
+# 设备产物：APK / dex / dumpsys / adb 截图 / 录屏（体积大且含设备信息，不入库）
+.gdv/
+outputs/
+
+# WorkBuddy 项目数据
+.workbuddy/
+
 # 依赖与构建产物
 node_modules/
-outputs/tmp/
 
 # 系统文件
 Thumbs.db
